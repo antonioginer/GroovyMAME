@@ -1021,10 +1021,6 @@ protected:
 		if (tname_basic_string.find(L"Root#RDP_") != std::string::npos)
 			return nullptr;
 
-		// this is for duplicate devices in a collection such as extra mouse buttons
-		if (tname_basic_string.find(L"&Col01") != std::string::npos)
-			return nullptr;
-
 		// set device ID to raw input name
 		std::string utf8_id = osd::text::from_wstring(tname_basic_string);
 		std::string utf8_name;
