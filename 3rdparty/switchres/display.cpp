@@ -16,6 +16,7 @@
 #include <ctype.h>
 #include <string.h>
 #include "display.h"
+#include <algorithm>
 #if defined(_WIN32)
 #include "display_windows.h"
 #elif defined(__linux__)
@@ -181,8 +182,14 @@ bool display_manager::delete_mode(modeline *mode)
 	log_verbose("Switchres: deleted ");
 	log_mode(mode);
 
-	ptrdiff_t i = mode - &video_modes[0];
-	video_modes.erase(video_modes.begin() + i);
+	const int id = mode->id;
+	auto it = std::find_if(video_modes.begin(), video_modes.end(),
+		[id](const modeline &entry) { return entry.id == id; });
+	if (it == video_modes.end())
+		return false;
+	if (m_current_mode_id == id) set_current_mode(nullptr);
+	if (m_selected_mode_id == id) set_selected_mode(nullptr);
+	video_modes.erase(it);
 
 	return true;
 }
@@ -234,19 +241,53 @@ void display_manager::log_mode(modeline *mode)
 bool display_manager::restore_modes()
 {
 	// Compare each mode in our table with its original state
-	for (unsigned i = video_modes.size(); i-- > 0; )
+	for (auto &mode : video_modes)
 	{
-		// First, delete all modes we've added
-		if (i + 1 > backup_modes.size())
-			video_modes[i].type |= MODE_DELETE;
+		modeline *original = nullptr;
+		for (auto &backup : backup_modes)
+			if (backup.id == mode.id)
+			{
+				original = &backup;
+				break;
+			}
 
-		// Now restore all modes which timings have been modified
-		else if (modeline_is_different(&video_modes[i], &backup_modes[i]))
+		// First, delete all modes we've added
+		if (original == nullptr)
 		{
-			video_modes[i] = backup_modes[i];
-			video_modes[i].type |= MODE_UPDATE;
+			mode.type &= ~(MODE_ADD | MODE_UPDATE | MODE_ERROR);
+			mode.type |= MODE_DELETE;
+		}
+		// Now restore all modes which timings have been modified
+		else if (modeline_is_different(&mode, original))
+		{
+			mode = *original;
+			mode.type &= ~(MODE_ADD | MODE_DELETE | MODE_ERROR);
+			mode.type |= MODE_UPDATE;
+		}
+		// Keep pending operations after a failed restore attempt
+		else if (mode.type & MODE_ERROR)
+			mode.type &= ~MODE_ERROR;
+	}
+
+	// Recover original modes that have been deleted
+	for (const auto &original : backup_modes)
+	{
+		bool found = false;
+		for (const auto &mode : video_modes)
+			if (mode.id == original.id)
+			{
+				found = true;
+				break;
+			}
+		if (!found)
+		{
+			modeline restored = original;
+			restored.type &= ~(MODE_UPDATE | MODE_DELETE | MODE_ERROR);
+			restored.type |= MODE_ADD;
+			video_modes.push_back(restored);
 		}
 	}
+
 	// Finally, flush pending changes to driver
 	return flush_modes();
 }
@@ -289,13 +330,16 @@ bool display_manager::flush_modes()
 
 			if (video_modes[i].type & MODE_DELETE)
 			{
+				const int removed_id = video_modes[i].id;
 				video_modes.erase(video_modes.begin() + i);
-				m_selected_mode = 0;
+				if (m_current_mode_id == removed_id) set_current_mode(nullptr);
+				if (m_selected_mode_id == removed_id) set_selected_mode(nullptr);
 			}
 			else
 				video_modes[i].type &= ~(MODE_UPDATE | MODE_ADD);
 		}
 	}
+
 
 	return !error;
 }
@@ -332,7 +376,7 @@ bool display_manager::filter_modes()
 			mode.type &= ~MODE_DISABLED;
 
 		// Lock all modes that don't match the user's -resolution rules
-		if (m_user_mode.width != 0 || m_user_mode.height != 0 || m_user_mode.refresh == !0)
+		if (m_user_mode.width != 0 || m_user_mode.height != 0 || m_user_mode.refresh != 0)
 		{
 			if (!( (mode.width == m_user_mode.width || (mode.type & X_RES_EDITABLE) || m_user_mode.width == 0)
 				&& (mode.height == m_user_mode.height || (mode.type & Y_RES_EDITABLE) || m_user_mode.height == 0)
@@ -382,6 +426,7 @@ modeline *display_manager::get_mode(int width, int height, float refresh, int fl
 	{
 		modeline new_mode = {};
 		new_mode.type = XYV_EDITABLE | V_FREQ_EDITABLE | SCAN_EDITABLE | MODE_ADD | (desktop_is_rotated()? MODE_ROTATED : MODE_OK);
+		new_mode.id = ++m_id_counter;
 		video_modes.push_back(new_mode);
 	}
 
@@ -434,19 +479,20 @@ modeline *display_manager::get_mode(int width, int height, float refresh, int fl
 			if (modeline_compare(&t_mode, &best_mode))
 			{
 				best_mode = t_mode;
-				m_selected_mode = &mode;
+				set_selected_mode(&mode);
 			}
 		}
 	}
 
 	// If we didn't need to create a new mode, remove our dummy entry
-	if (caps() & CUSTOM_VIDEO_CAPS_ADD && m_ds.modeline_generation && m_selected_mode != &video_modes.back())
+	if (caps() & CUSTOM_VIDEO_CAPS_ADD && m_ds.modeline_generation &&
+		m_selected_mode_id != video_modes.back().id)
 		video_modes.pop_back();
 
 	// If we didn't find a suitable mode, exit now
 	if (best_mode.result.weight & R_OUT_OF_RANGE)
 	{
-		m_selected_mode = 0;
+		set_selected_mode(nullptr);
 		log_error("Switchres: could not find a video mode that meets your specs\n");
 		return nullptr;
 	}
@@ -470,7 +516,7 @@ modeline *display_manager::get_mode(int width, int height, float refresh, int fl
 			// lock new mode
 			best_mode.type &= ~(X_RES_EDITABLE | Y_RES_EDITABLE);
 		}
-		else if (modeline_is_different(&best_mode, m_selected_mode) != 0)
+		else if (modeline_is_different(&best_mode, selected_mode()) != 0)
 			best_mode.type |= MODE_UPDATE;
 
 		char modeline[256]={'\x00'};
@@ -478,14 +524,10 @@ modeline *display_manager::get_mode(int width, int height, float refresh, int fl
 	}
 
 	// Check if new best mode is different than previous one
-	m_switching_required = (m_current_mode != m_selected_mode || best_mode.type & MODE_UPDATE);
+	m_switching_required = (current_mode() != selected_mode() || best_mode.type & MODE_UPDATE);
 
-	// Add id to mode
-	if (best_mode.id == 0)
-		best_mode.id = ++m_id_counter;
-
-	*m_selected_mode = best_mode;
-	return m_selected_mode;
+	*selected_mode() = best_mode;
+	return selected_mode();
 }
 
 //============================================================
@@ -544,4 +586,18 @@ double display_manager::get_aspect(const char* aspect)
 
 	log_error("Error: use format --aspect <num:den>\n");
 	return STANDARD_CRT_ASPECT;
+}
+
+//============================================================
+//  display_manager::find_mode
+//============================================================
+
+modeline *display_manager::find_mode(int id)
+{
+	if (id <= 0)
+		return nullptr;
+	for (auto &mode : video_modes)
+		if (mode.id == id)
+			return &mode;
+	return nullptr;
 }

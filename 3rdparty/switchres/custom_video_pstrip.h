@@ -53,6 +53,7 @@ class pstrip_timing : public custom_video
 		int caps() { return CUSTOM_VIDEO_CAPS_UPDATE | CUSTOM_VIDEO_CAPS_SCAN_EDITABLE | CUSTOM_VIDEO_CAPS_DESKTOP_EDITABLE; }
 
 		bool update_mode(modeline *mode);
+		bool process_modelist(std::vector<modeline *> modelist);
 
 		bool get_timing(modeline *mode);
 		bool set_timing(modeline *m);

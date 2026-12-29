@@ -2232,6 +2232,8 @@ if _OPTIONS["targetos"]=="windows" then
 		MAME_DIR .. "3rdparty/switchres/custom_video_ati_family.cpp",
 		MAME_DIR .. "3rdparty/switchres/custom_video_pstrip.cpp",
 		MAME_DIR .. "3rdparty/switchres/custom_video_pstrip.h",
+		MAME_DIR .. "3rdparty/switchres/custom_video_gud.cpp",
+		MAME_DIR .. "3rdparty/switchres/custom_video_gud.h",
 	}
 end
 

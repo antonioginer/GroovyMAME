@@ -243,16 +243,18 @@ bool pstrip_timing::get_timing(modeline *mode)
 
 bool pstrip_timing::set_timing(modeline *mode)
 {
+	bool success;
+
 	// In case -ps_timing is provided, pass it as raw string
 	if (m_user_mode.hactive)
-		ps_set_monitor_timing_string(m_ps_timing);
+		success = ps_set_monitor_timing_string(m_ps_timing);
 
 	// Otherwise pass it as modeline
 	else
-		ps_set_modeline(mode);
+		success = ps_set_modeline(mode);
 
 	Sleep(100);
-	return true;
+	return success;
 }
 
 
@@ -624,5 +626,32 @@ bool pstrip_timing::update_mode(modeline *mode)
 	}
 
 	mode->type |= CUSTOM_VIDEO_TIMING_POWERSTRIP;
+	return true;
+}
+
+//============================================================
+//  pstrip_timing::process_modelist
+//============================================================
+
+bool pstrip_timing::process_modelist(std::vector<modeline *> modelist)
+{
+	if (modelist.empty())
+		return true;
+
+	// PowerStrip activates each mode it updates, so only process the last one.
+	modeline *mode = modelist.back();
+
+	// Original timings may be unknown when restoring modes.
+	if ((mode->type & MODE_UPDATE) && mode->pclock)
+	{
+		if (!update_mode(mode))
+		{
+			mode->type |= MODE_ERROR;
+			return false;
+		}
+
+		mode->type &= ~MODE_ERROR;
+	}
+
 	return true;
 }

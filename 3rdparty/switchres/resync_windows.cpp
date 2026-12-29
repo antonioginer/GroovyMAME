@@ -24,8 +24,13 @@ GUID GUID_DEVINTERFACE_MONITOR{0xe6f07b5f, 0xee97, 0x4a90, {0xb0, 0x76, 0x33, 0x
 
 resync_handler::resync_handler()
 {
-	m_event = CreateEvent(NULL, FALSE, FALSE, NULL);
-	CreateThread(NULL, 0, handler_thread, (LPVOID)this, 0, &my_thread);
+	for (auto &event : m_events)
+		event = CreateEvent(NULL, TRUE, FALSE, NULL);
+
+	if (HANDLE thread = CreateThread(NULL, 0, handler_thread, this, 0, NULL))
+		CloseHandle(thread);
+	else
+		log_error("Switchres: could not create resync thread (%lu)\n", GetLastError());
 }
 
 //============================================================
@@ -34,8 +39,10 @@ resync_handler::resync_handler()
 
 resync_handler::~resync_handler()
 {
-	SendMessage(m_hwnd, WM_CLOSE, 0, 0);
-	if (m_event) CloseHandle(m_event);
+	if (m_hwnd) SendMessage(m_hwnd, WM_CLOSE, 0, 0);
+
+	for (auto event : m_events)
+		if (event) CloseHandle(event);
 }
 
 //============================================================
@@ -69,6 +76,12 @@ DWORD resync_handler::handler_thread_wt()
 	RegisterClassEx(&wc);
 
 	m_hwnd = CreateWindowEx(0, "resync_handler", NULL, WS_POPUP, CW_USEDEFAULT, CW_USEDEFAULT, 640, 480, NULL, NULL, hinst, NULL);
+	if (!m_hwnd)
+	{
+		log_error("Switchres: could not create resync window (%lu)\n", GetLastError());
+		return -1;
+	}
+
 	SetWindowLongPtr(m_hwnd, GWLP_USERDATA, (LONG_PTR)this);
 
 	// Register notifications of display monitor events
@@ -87,7 +100,25 @@ DWORD resync_handler::handler_thread_wt()
 		DispatchMessage(&msg);
 	}
 
+	if (hDeviceNotify) UnregisterDeviceNotification(hDeviceNotify);
+
 	return -1;
+}
+
+//============================================================
+//  resync_handler::reset
+//============================================================
+
+bool resync_handler::reset()
+{
+	for (auto event : m_events)
+		if (!event || !ResetEvent(event))
+		{
+			log_error("Switchres: could not reset resync handler\n");
+			return false;
+		}
+
+	return true;
 }
 
 //============================================================
@@ -96,16 +127,18 @@ DWORD resync_handler::handler_thread_wt()
 
 void resync_handler::wait()
 {
-	m_is_notified_1 = false;
-	m_is_notified_2 = false;
-
 	auto start = std::chrono::steady_clock::now();
 
-	while (!m_is_notified_1 || !m_is_notified_2)
-		WaitForSingleObject(m_event, 10);
+	DWORD result = WaitForMultipleObjects(EVENT_COUNT, m_events, TRUE, 5000);
 
 	auto end = std::chrono::steady_clock::now();
 	log_verbose("resync time elapsed %I64d ms\n", std::chrono::duration_cast<std::chrono::milliseconds>(end-start).count());
+
+	if (result == WAIT_TIMEOUT)
+		log_error("Switchres: monitor resync timed out\n");
+
+	else if (result != WAIT_OBJECT_0)
+		log_error("Switchres: monitor resync wait failed (%lu)\n", GetLastError());
 }
 
 //============================================================
@@ -135,10 +168,7 @@ LRESULT CALLBACK resync_handler::my_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
 					if (db != nullptr)
 					{
 						if (db->dbcc_classguid == GUID_DEVINTERFACE_MONITOR)
-						{
-							m_is_notified_1 = true;
-							SetEvent(m_event);
-						}
+							SetEvent(m_events[ARRIVAL]);
 					}
 					break;
 				}
@@ -147,8 +177,7 @@ LRESULT CALLBACK resync_handler::my_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
 					break;
 				case DBT_DEVNODES_CHANGED:
 					log_verbose("Message: DBT_DEVNODES_CHANGED\n");
-					m_is_notified_2 = true;
-					SetEvent(m_event);
+					SetEvent(m_events[NODES_CHANGED]);
 					break;
 				default:
 					log_verbose("Message: WM_DEVICECHANGE message received, value %x unhandled.\n", (int)wparam);
@@ -160,6 +189,8 @@ LRESULT CALLBACK resync_handler::my_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam,
 
 		case WM_CLOSE:
 		{
+			// Detach the window to prevent further access to the resync handler
+			SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
 			PostQuitMessage(0);
 			return 0;
 		}

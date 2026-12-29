@@ -97,7 +97,7 @@ SO_NAME := $(LINKER_NAME).$(VERSION_MAJOR)
 LIB_CPPFLAGS := -Wl,-soname,$(SO_NAME)
 # Windows
 else ifneq (,$(findstring NT,$(PLATFORM)))
-SRC += display_windows.cpp custom_video_ati_family.cpp custom_video_ati.cpp custom_video_adl.cpp custom_video_pstrip.cpp resync_windows.cpp
+SRC += display_windows.cpp custom_video_gud.cpp custom_video_ati_family.cpp custom_video_ati.cpp custom_video_adl.cpp custom_video_pstrip.cpp resync_windows.cpp
 WIN_ONLY_FLAGS = -static-libgcc -static-libstdc++
 CPPFLAGS += -static $(WIN_ONLY_FLAGS)
 LIBS =
@@ -160,3 +160,22 @@ endif
 uninstall:
 	$(REMOVE) $(LIBDIR)/$(TARGET_LIB).*
 	$(REMOVE) $(PKGDIR)/switchres.pc
+
+# Tests
+TESTS = tests/test_liblink tests/test_dlopen tests/test_restore_modes
+
+.PHONY: tests
+tests: $(TESTS)
+
+libswitchres.$(STATIC_LIB_EXT) libswitchres.$(DYNAMIC_LIB_EXT): $(TARGET_LIB)
+
+tests/test_liblink: libswitchres.$(STATIC_LIB_EXT)
+tests/test_dlopen: | libswitchres.$(DYNAMIC_LIB_EXT)
+tests/test_restore_modes: $(OBJS)
+
+$(TESTS): %: %.cpp
+	$(FINAL_CXX) $(CPPFLAGS) $(CXXFLAGS) -I.. $< $(filter %.o %.a %.lib,$^) $(LIBS) -o $@
+
+# Interactive backend diagnostics (built on demand).
+tests/test_backend: tests/test_backend.cpp $(OBJS)
+	$(FINAL_CXX) $(CPPFLAGS) $(CXXFLAGS) $< $(OBJS) $(LIBS) -o $@

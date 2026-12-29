@@ -437,13 +437,19 @@ bool adl_timing::set_timing_override(modeline *m, int update_mode)
 	dt->sVOverscanBottom = 0;
 	dt->sVOverscanTop    = 0;
 
-	if (ADL2_Display_ModeTimingOverride_Set(m_adl, m_adapter_index, m_display_index, &mode_info, (update_mode & TIMING_UPDATE_LIST)? 1 : 0) != ADL_OK) return false;
+	const bool refresh_list = (update_mode & TIMING_UPDATE_LIST) != 0;
+	const bool must_resync = refresh_list && m_resync.reset();
+
+	if (ADL2_Display_ModeTimingOverride_Set(m_adl, m_adapter_index, m_display_index, &mode_info, refresh_list ? 1 : 0) != ADL_OK)
+		return false;
 
 	//ADL2_Flush_Driver_Data(m_adl, m_adapter_index);
 
 	// read modeline to trigger timing refresh on modded drivers
 	memcpy(&m_temp, m, sizeof(modeline));
 	if (update_mode & TIMING_UPDATE) get_timing(&m_temp);
+
+	if (must_resync) m_resync.wait();
 
 	return true;
 }
@@ -459,7 +465,6 @@ bool adl_timing::add_mode(modeline *mode)
 		return false;
 	}
 
-	m_resync.wait();
 	mode->type |= CUSTOM_VIDEO_TIMING_ATI_ADL;
 
 	return true;
@@ -475,8 +480,6 @@ bool adl_timing::delete_mode(modeline *mode)
 	{
 		return false;
 	}
-
-	m_resync.wait();
 
 	return true;
 }
@@ -494,7 +497,6 @@ bool adl_timing::update_mode(modeline *mode)
 		return false;
 	}
 
-	if (refresh_required) m_resync.wait();
 	mode->type |= CUSTOM_VIDEO_TIMING_ATI_ADL;
 	return true;
 }
@@ -527,6 +529,5 @@ bool adl_timing::process_modelist(std::vector<modeline *> modelist)
 		}
 	}
 
-	if (refresh_required) m_resync.wait();
 	return !error;
 }
